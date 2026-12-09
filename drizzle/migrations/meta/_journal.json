@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796275806858,
+      "tag": "0000_add_student_profiles_and_assessment_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796275999591,
+      "tag": "0001_restrict_student_records_to_signed_in_users",
+      "breakpoints": true
+    }
+  ]
+}
