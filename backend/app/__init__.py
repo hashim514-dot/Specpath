@@ -1,0 +1,1 @@
+"""SpecPath FastAPI backend package."""
