@@ -78,6 +78,10 @@ function renderValueDetails(proposal: ProposalResponse) {
       Array.isArray(val.covered_gaps) && val.covered_gaps.length > 0
         ? val.covered_gaps.join(", ")
         : "none mapped";
+    const appliesTo =
+      Array.isArray(val.applies_to_profiles) && val.applies_to_profiles.length > 0
+        ? val.applies_to_profiles.join(", ")
+        : "All profiles";
     return (
       <div className="space-y-1 rounded-md border border-border bg-muted/30 p-3 text-xs">
         <p>
@@ -87,6 +91,10 @@ function renderValueDetails(proposal: ProposalResponse) {
         <p>
           <span className="text-muted-foreground">Covered gaps:</span>{" "}
           <span className="font-mono">{gaps}</span>
+        </p>
+        <p>
+          <span className="text-muted-foreground">Applies to profiles:</span>{" "}
+          <span className="font-mono">{appliesTo}</span>
         </p>
       </div>
     );
@@ -116,6 +124,8 @@ export default function AdminReviewPage() {
   const [factKey, setFactKey] = useState<"hardware_requirement" | "workaround">(
     "hardware_requirement",
   );
+  const [profileName, setProfileName] = useState("Default");
+  const [profileKey, setProfileKey] = useState("default");
   const [minRamGb, setMinRamGb] = useState("");
   const [minStorageGb, setMinStorageGb] = useState("");
   const [minCores, setMinCores] = useState("");
@@ -124,6 +134,7 @@ export default function AdminReviewPage() {
   const [allowedOs, setAllowedOs] = useState<string[]>([]);
   const [waDescription, setWaDescription] = useState("");
   const [coveredGaps, setCoveredGaps] = useState<string[]>([]);
+  const [appliesToProfiles, setAppliesToProfiles] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
   const [proposedBy, setProposedBy] = useState("");
   const [submittingProposal, setSubmittingProposal] = useState(false);
@@ -209,35 +220,52 @@ export default function AdminReviewPage() {
 
     let valuePayload: Record<string, unknown>;
     if (factKey === "hardware_requirement") {
+      if (!profileName.trim() || !profileKey.trim()) {
+        setError("Profile Name and Profile Key are required.");
+        return;
+      }
+      const parsedRam = minRamGb.trim() ? Number(minRamGb) : null;
+      const parsedStorage = minStorageGb.trim() ? Number(minStorageGb) : null;
+      const parsedCores = minCores.trim() ? Number(minCores) : null;
+      const parsedGpu = needsGpu === "" ? null : needsGpu === "true";
+      const parsedVram = minVramGb.trim() ? Number(minVramGb) : null;
+      const parsedOs = allowedOs.length > 0 ? allowedOs : null;
+
       if (
-        !minRamGb.trim() ||
-        !minStorageGb.trim() ||
-        !minCores.trim() ||
-        needsGpu === "" ||
-        !minVramGb.trim() ||
-        allowedOs.length === 0
+        parsedRam === null &&
+        parsedStorage === null &&
+        parsedCores === null &&
+        parsedGpu === null &&
+        parsedVram === null &&
+        parsedOs === null
       ) {
         setError(
-          "Please fill in all hardware requirement fields (RAM, storage, CPU cores, GPU, VRAM, and at least one OS).",
+          "Please provide at least one documented hardware criterion (leave undocumented fields blank).",
         );
         return;
       }
+
       valuePayload = {
-        min_ram_gb: Number(minRamGb),
-        min_storage_gb: Number(minStorageGb),
-        min_cores: Number(minCores),
-        needs_gpu: needsGpu === "true",
-        min_vram_gb: Number(minVramGb),
-        allowed_os: allowedOs,
+        min_ram_gb: parsedRam,
+        min_storage_gb: parsedStorage,
+        min_cores: parsedCores,
+        needs_gpu: parsedGpu,
+        min_vram_gb: parsedVram,
+        allowed_os: parsedOs,
       };
     } else {
       if (!waDescription.trim() || coveredGaps.length === 0) {
         setError("Please provide a workaround description and select at least one covered gap.");
         return;
       }
+      const parsedProfiles = appliesToProfiles
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       valuePayload = {
         description: waDescription.trim(),
         covered_gaps: coveredGaps,
+        applies_to_profiles: parsedProfiles.length > 0 ? parsedProfiles : null,
       };
     }
 
@@ -247,17 +275,22 @@ export default function AdminReviewPage() {
         {
           track_id: trackId,
           key: factKey,
+          profile_key: factKey === "hardware_requirement" ? profileKey.trim() : "default",
+          profile_name: factKey === "hardware_requirement" ? profileName.trim() : "Default",
           value: valuePayload,
           source_url: sourceUrl.trim(),
           proposed_by: proposedBy.trim() || null,
         },
         userId,
       );
+      setProfileName("Default");
+      setProfileKey("default");
       setMinRamGb("");
       setMinStorageGb("");
       setMinCores("");
       setNeedsGpu("");
       setMinVramGb("");
+      setAppliesToProfiles("");
       setAllowedOs([]);
       setWaDescription("");
       setCoveredGaps([]);
@@ -418,6 +451,34 @@ export default function AdminReviewPage() {
 
                 {factKey === "hardware_requirement" ? (
                   <div className="space-y-4 rounded-md border border-border bg-muted/20 p-4">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="p_profile_name" className="text-xs">
+                          Profile name
+                        </Label>
+                        <Input
+                          id="p_profile_name"
+                          placeholder="e.g. Deep Learning"
+                          value={profileName}
+                          onChange={(e) => setProfileName(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="p_profile_key" className="text-xs">
+                          Profile key (slug)
+                        </Label>
+                        <Input
+                          id="p_profile_key"
+                          placeholder="e.g. deep-learning"
+                          value={profileKey}
+                          onChange={(e) => setProfileKey(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Leave any undocumented hardware field blank/unknown rather than guessing.
+                      At least one hardware criterion is required.
+                    </p>
                     <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
                       <div className="space-y-1">
                         <Label htmlFor="p_ram" className="text-xs">
@@ -468,9 +529,9 @@ export default function AdminReviewPage() {
                           value={needsGpu}
                           onChange={(e) => setNeedsGpu(e.target.value as "" | "true" | "false")}
                         >
-                          <option value="">Select…</option>
-                          <option value="true">Yes</option>
-                          <option value="false">No</option>
+                          <option value="">Unknown / Undocumented</option>
+                          <option value="true">Yes (Required)</option>
+                          <option value="false">No (Not required)</option>
                         </select>
                       </div>
                       <div className="space-y-1">
@@ -530,6 +591,17 @@ export default function AdminReviewPage() {
                           </label>
                         ))}
                       </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="p_wa_profiles" className="text-xs">
+                        Applies to profiles (optional, comma-separated profile keys)
+                      </Label>
+                      <Input
+                        id="p_wa_profiles"
+                        placeholder="Leave blank for all profiles, e.g. deep-learning, unity-blender"
+                        value={appliesToProfiles}
+                        onChange={(e) => setAppliesToProfiles(e.target.value)}
+                      />
                     </div>
                   </div>
                 )}
@@ -594,6 +666,11 @@ export default function AdminReviewPage() {
                         <div>
                           <CardTitle className="text-lg">
                             {p.track_name}{" "}
+                            {p.key === "hardware_requirement" && p.profile_name && (
+                              <Badge variant="outline" className="ml-1 align-middle text-xs">
+                                {p.profile_name} ({p.profile_key ?? "default"})
+                              </Badge>
+                            )}{" "}
                             <span className="font-mono text-xs font-normal text-muted-foreground">
                               ({p.key})
                             </span>

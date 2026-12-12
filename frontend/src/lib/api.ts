@@ -62,6 +62,8 @@ export type TrackAssessmentResultResponse = {
   track_id: string;
   track_slug: string;
   track_name: string;
+  profile_key?: string;
+  profile_name?: string;
   verdict: "Feasible" | "Feasible with workaround" | "Not feasible locally" | string;
   reasons: string[];
   unmet_requirements?: string[];
@@ -81,6 +83,8 @@ export type UnsupportedTrackResponse = {
 export type IncompleteTrackResponse = {
   track_id: string;
   track_name: string;
+  profile_key?: string;
+  profile_name?: string;
   missing_fields: string[];
   reason: string;
 };
@@ -221,6 +225,8 @@ export type ProposalResponse = {
   track_slug: string;
   track_name: string;
   key: string;
+  profile_key?: string;
+  profile_name?: string;
   value: Record<string, unknown>;
   source_url: string | null;
   status: string;
@@ -241,6 +247,8 @@ export interface ExplanationResponse {
   explanation: string;
   source: "gemini" | "template";
   verdict: string;
+  profile_key?: string;
+  profile_name?: string;
 }
 
 export async function getAssessment(
@@ -277,6 +285,8 @@ export type TrackSummary = {
 export type ProposalCreateRequest = {
   track_id: string;
   key: "hardware_requirement" | "workaround";
+  profile_key?: string;
+  profile_name?: string;
   value: Record<string, unknown>;
   source_url: string;
   proposed_by?: string | null;

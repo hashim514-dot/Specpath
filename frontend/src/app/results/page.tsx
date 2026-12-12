@@ -475,9 +475,12 @@ function ResultsContent() {
                     </p>
                     <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
                       {data.incomplete_tracks.map((t) => (
-                        <li key={t.track_id}>
-                          <strong>{t.track_name}</strong>: missing{" "}
-                          {t.missing_fields.map(formatFieldLabel).join(", ")}
+                        <li key={`${t.track_id}-${t.profile_key ?? "default"}`}>
+                          <strong>{t.track_name}</strong>{" "}
+                          <span className="font-mono text-[11px]">
+                            [{t.profile_name ?? "Default"} ({t.profile_key ?? "default"})]
+                          </span>
+                          : missing {t.missing_fields.map(formatFieldLabel).join(", ")}
                         </li>
                       ))}
                     </ul>
@@ -600,9 +603,12 @@ function ResultsContent() {
                   <CardContent className="pt-0 text-xs text-muted-foreground">
                     <ul className="list-disc space-y-1 pl-5">
                       {data.incomplete_tracks.map((t) => (
-                        <li key={t.track_id}>
-                          <strong>{t.track_name}</strong>: missing{" "}
-                          {t.missing_fields.map(formatFieldLabel).join(", ")}
+                        <li key={`${t.track_id}-${t.profile_key ?? "default"}`}>
+                          <strong>{t.track_name}</strong>{" "}
+                          <span className="font-mono text-[11px]">
+                            [{t.profile_name ?? "Default"} ({t.profile_key ?? "default"})]
+                          </span>
+                          : missing {t.missing_fields.map(formatFieldLabel).join(", ")}
                         </li>
                       ))}
                     </ul>
@@ -632,9 +638,14 @@ function ResultsContent() {
                           <div className="flex items-start gap-2.5">
                             <VerdictIcon verdict={item.verdict} />
                             <div>
-                              <CardTitle className="text-xl">{item.track_name}</CardTitle>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <CardTitle className="text-xl">{item.track_name}</CardTitle>
+                                <Badge variant="outline" className="text-xs">
+                                  {item.profile_name ?? "Default"}
+                                </Badge>
+                              </div>
                               <p className="mt-0.5 font-mono text-xs text-muted-foreground">
-                                track: {item.track_slug}
+                                track: {item.track_slug} · profile: {item.profile_key ?? "default"}
                               </p>
                             </div>
                           </div>
