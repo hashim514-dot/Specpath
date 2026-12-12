@@ -18,6 +18,11 @@ class FactRepository(ABC):
     def get_published_requirement(self, track_id: str) -> HardwareRequirement | None:
         """Return the active PUBLISHED HardwareRequirement for a track, or None."""
 
+    def list_published_requirements(self, track_id: str) -> list[HardwareRequirement]:
+        """Return all active PUBLISHED HardwareRequirement profiles for a track."""
+        requirement = self.get_published_requirement(track_id)
+        return [requirement] if requirement is not None else []
+
     @abstractmethod
     def get_published_workarounds(self, track_id: str) -> list[Workaround]:
         """Return all PUBLISHED Workaround facts for a track in deterministic order."""

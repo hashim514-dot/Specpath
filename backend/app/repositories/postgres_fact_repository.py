@@ -56,28 +56,57 @@ class PostgresFactRepository(FactRepository):
         row = self._session.scalar(stmt)
         return self._to_domain_track(row) if row is not None else None
 
-    def get_published_requirement(self, track_id: str) -> HardwareRequirement | None:
+    def list_published_requirements(self, track_id: str) -> list[HardwareRequirement]:
+        """Return all PUBLISHED HardwareRequirement profiles for a track in deterministic order."""
         track_uuid = _parse_uuid(track_id)
         if track_uuid is None:
-            return None
+            return []
+
+        latest_version_subq = (
+            select(
+                FactVersionModel.fact_id,
+                func.max(FactVersionModel.version_no).label("max_version_no"),
+            )
+            .group_by(FactVersionModel.fact_id)
+            .subquery()
+        )
 
         stmt = (
             select(FactModel, FactVersionModel)
-            .join(FactVersionModel, FactVersionModel.fact_id == FactModel.id)
+            .join(latest_version_subq, latest_version_subq.c.fact_id == FactModel.id)
+            .join(
+                FactVersionModel,
+                (FactVersionModel.fact_id == FactModel.id)
+                & (FactVersionModel.version_no == latest_version_subq.c.max_version_no),
+            )
             .where(
                 FactModel.track_id == track_uuid,
                 FactModel.key == HARDWARE_REQUIREMENT_KEY,
                 FactModel.status == FactStatus.PUBLISHED.value,
             )
-            .order_by(FactVersionModel.version_no.desc())
-            .limit(1)
+            .order_by(FactModel.profile_key.asc(), FactVersionModel.version_no.desc())
         )
-        row = self._session.execute(stmt).first()
-        if row is None:
-            return None
+        rows = self._session.execute(stmt).all()
+        return [self._to_domain_requirement(fact, version) for fact, version in rows]
 
-        fact, version = row
+    def get_published_requirement(self, track_id: str) -> HardwareRequirement | None:
+        """Backward-compatible wrapper returning the default (or first) published requirement."""
+        reqs = self.list_published_requirements(track_id)
+        if not reqs:
+            return None
+        for req in reqs:
+            if req.profile_key == "default":
+                return req
+        return reqs[0]
+
+    @staticmethod
+    def _to_domain_requirement(
+        fact: FactModel,
+        version: FactVersionModel,
+    ) -> HardwareRequirement:
         val = fact.value or {}
+        raw_needs_gpu = val.get("needs_gpu")
+        needs_gpu: bool | None = bool(raw_needs_gpu) if raw_needs_gpu is not None else None
         return HardwareRequirement(
             fact_id=str(fact.id),
             fact_version_id=str(version.id),
@@ -89,12 +118,14 @@ class PostgresFactRepository(FactRepository):
                 float(val["min_storage_gb"]) if val.get("min_storage_gb") is not None else None
             ),
             min_cores=int(val["min_cores"]) if val.get("min_cores") is not None else None,
-            needs_gpu=bool(val.get("needs_gpu", False)),
+            needs_gpu=needs_gpu,
             min_vram_gb=(
                 float(val["min_vram_gb"]) if val.get("min_vram_gb") is not None else None
             ),
-            allowed_os=tuple(val.get("allowed_os", ())),
+            allowed_os=tuple(val.get("allowed_os") or ()),
             source_url=fact.source_url,
+            profile_key=fact.profile_key,
+            profile_name=fact.profile_name,
         )
 
     def get_published_workarounds(self, track_id: str) -> list[Workaround]:
@@ -132,6 +163,12 @@ class PostgresFactRepository(FactRepository):
             val = fact.value or {}
             description = str(val.get("description", "")).strip()
             covered_gaps = tuple(val.get("covered_gaps", ()))
+            raw_profiles = val.get("applies_to_profiles")
+            applies_to_profiles = (
+                tuple(str(p) for p in raw_profiles)
+                if isinstance(raw_profiles, list) and len(raw_profiles) > 0
+                else None
+            )
             results.append(
                 Workaround(
                     fact_id=str(fact.id),
@@ -142,6 +179,7 @@ class PostgresFactRepository(FactRepository):
                     description=description,
                     covered_gaps=covered_gaps,
                     source_url=fact.source_url,
+                    applies_to_profiles=applies_to_profiles,
                 )
             )
         return results
@@ -190,7 +228,8 @@ class PostgresFactRepository(FactRepository):
                     f"Only 'approved' facts can be published (current status: '{fact.status}')."
                 )
 
-            # Determine next version number across all historical versions of this track + key.
+            # Determine next version number across historical versions of this track + key
+            # (scoped by profile_key for hardware_requirement facts).
             max_ver_stmt = (
                 select(func.coalesce(func.max(FactVersionModel.version_no), 0))
                 .join(FactModel, FactModel.id == FactVersionModel.fact_id)
@@ -199,13 +238,16 @@ class PostgresFactRepository(FactRepository):
                     FactModel.key == fact.key,
                 )
             )
+            if fact.key == HARDWARE_REQUIREMENT_KEY:
+                max_ver_stmt = max_ver_stmt.where(FactModel.profile_key == fact.profile_key)
             next_version = int(self._session.scalar(max_ver_stmt) or 0) + 1
 
-            # Supersede any previously published hardware_requirement for this track.
+            # Supersede only previously published hardware_requirement for the SAME track and profile_key.
             if fact.key == HARDWARE_REQUIREMENT_KEY:
                 prior_stmt = select(FactModel).where(
                     FactModel.track_id == fact.track_id,
                     FactModel.key == HARDWARE_REQUIREMENT_KEY,
+                    FactModel.profile_key == fact.profile_key,
                     FactModel.status == FactStatus.PUBLISHED.value,
                     FactModel.id != fact.id,
                 )

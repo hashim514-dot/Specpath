@@ -8,11 +8,13 @@ from app.domain.models import (
     EvaluationBatch,
     FactStatus,
     HardwareRequirement,
+    IncompleteTrack,
     MachineInventory,
     Track,
     UnsupportedTrack,
     Verdict,
     Workaround,
+    normalize_os,
 )
 from app.domain.repositories import FactRepository
 
@@ -32,13 +34,20 @@ class RuleEngine:
         self._fact_repository = fact_repository
 
     def evaluate(self, machine: MachineInventory, track: Track) -> AssessmentResult:
-        """Evaluate a single track against published requirement and workaround facts."""
+        """Evaluate a single track against its primary published requirement and workaround facts."""
         requirement = self._get_verified_published_requirement(track)
-
         field_errors = machine.validate_for_requirement(requirement)
         if field_errors:
             raise MachineValidationError(field_errors)
+        return self._evaluate_requirement(machine, track, requirement)
 
+    def _evaluate_requirement(
+        self,
+        machine: MachineInventory,
+        track: Track,
+        requirement: HardwareRequirement,
+    ) -> AssessmentResult:
+        """Evaluate a machine against one published HardwareRequirement profile."""
         gaps, reasons = self._find_requirement_gaps(machine, requirement)
         fact_version_ids: list[str] = [requirement.fact_version_id]
 
@@ -52,9 +61,13 @@ class RuleEngine:
                 workarounds=(),
                 alternatives=(),
                 fact_version_ids=tuple(fact_version_ids),
+                profile_key=requirement.profile_key,
+                profile_name=requirement.profile_name,
             )
 
-        matched_workarounds = self._find_covering_workarounds(track.id, gaps)
+        matched_workarounds = self._find_covering_workarounds(
+            track.id, gaps, profile_key=requirement.profile_key
+        )
         if matched_workarounds is not None:
             for wa in matched_workarounds:
                 fact_version_ids.append(wa.fact_version_id)
@@ -67,6 +80,8 @@ class RuleEngine:
                 workarounds=tuple(wa.description for wa in matched_workarounds),
                 alternatives=(),
                 fact_version_ids=tuple(fact_version_ids),
+                profile_key=requirement.profile_key,
+                profile_name=requirement.profile_name,
             )
 
         return AssessmentResult(
@@ -78,46 +93,68 @@ class RuleEngine:
             workarounds=(),
             alternatives=track.alternatives,
             fact_version_ids=tuple(fact_version_ids),
+            profile_key=requirement.profile_key,
+            profile_name=requirement.profile_name,
         )
 
     def evaluate_all(self, machine: MachineInventory) -> EvaluationBatch:
-        """Evaluate every active track.
-
-        - Tracks without published requirements are reported in unsupported_tracks (no verdict fabricated).
-        - If any track with published requirements is missing required machine fields, raises MachineValidationError
-          with all aggregated field-level errors.
-        """
+        """Evaluate every active track and each of its published hardware profiles independently."""
         active_tracks = [t for t in self._fact_repository.list_active_tracks() if t.active]
 
-        evaluable: list[tuple[Track, HardwareRequirement]] = []
+        results: list[AssessmentResult] = []
         unsupported: list[UnsupportedTrack] = []
-        aggregated_errors: dict[str, str] = {}
+        incomplete: list[IncompleteTrack] = []
 
         for track in active_tracks:
-            try:
-                req = self._get_verified_published_requirement(track)
-            except MissingPublishedFactsError as exc:
+            requirements = self._get_verified_published_requirements(track)
+            if not requirements:
                 unsupported.append(
                     UnsupportedTrack(
                         track_id=track.id,
                         track_name=track.name,
-                        reason=str(exc),
+                        reason=f"No published hardware requirement facts found for track '{track.name}'.",
                     )
                 )
                 continue
 
-            field_errors = machine.validate_for_requirement(req)
-            for field_name, msg in field_errors.items():
-                aggregated_errors.setdefault(field_name, msg)
-            evaluable.append((track, req))
+            for req in requirements:
+                field_errors = machine.validate_for_requirement(req)
+                if field_errors:
+                    invalid_supplied = {
+                        k: msg
+                        for k, msg in field_errors.items()
+                        if (
+                            (k == "ram_gb" and machine.ram_gb is not None)
+                            or (k == "storage_gb" and machine.storage_gb is not None)
+                            or (k == "cpu_cores" and machine.cpu_cores is not None)
+                            or (k == "gpu_vram_gb" and machine.gpu_vram_gb is not None)
+                        )
+                    }
+                    if invalid_supplied:
+                        raise MachineValidationError(invalid_supplied)
 
-        if aggregated_errors:
-            raise MachineValidationError(aggregated_errors)
+                    missing_keys = tuple(sorted(field_errors.keys()))
+                    incomplete.append(
+                        IncompleteTrack(
+                            track_id=track.id,
+                            track_name=track.name,
+                            missing_fields=missing_keys,
+                            reason=(
+                                f"Incomplete hardware information for {track.name} ({req.profile_name}); "
+                                f"please enter: {', '.join(missing_keys)}."
+                            ),
+                            profile_key=req.profile_key,
+                            profile_name=req.profile_name,
+                        )
+                    )
+                    continue
 
-        results = tuple(self.evaluate(machine, track) for track, _ in evaluable)
+                results.append(self._evaluate_requirement(machine, track, req))
+
         return EvaluationBatch(
-            results=results,
+            results=tuple(results),
             unsupported_tracks=tuple(unsupported),
+            incomplete_tracks=tuple(incomplete),
         )
 
     def _get_verified_published_requirement(self, track: Track) -> HardwareRequirement:
@@ -125,6 +162,13 @@ class RuleEngine:
         if requirement is None or requirement.status != FactStatus.PUBLISHED:
             raise MissingPublishedFactsError(track.id, track.name)
         return requirement
+
+    def _get_verified_published_requirements(self, track: Track) -> list[HardwareRequirement]:
+        return [
+            req
+            for req in self._fact_repository.list_published_requirements(track.id)
+            if req.status == FactStatus.PUBLISHED
+        ]
 
     @staticmethod
     def _find_requirement_gaps(
@@ -134,11 +178,12 @@ class RuleEngine:
         gaps: list[str] = []
         reasons: list[str] = []
 
-        if requirement.allowed_os and machine.os is not None:
-            if machine.os not in requirement.allowed_os:
+        normalized_os = normalize_os(machine.os)
+        if requirement.allowed_os and normalized_os is not None:
+            if normalized_os not in requirement.allowed_os:
                 gaps.append("os")
                 allowed = " / ".join(requirement.allowed_os)
-                reasons.append(f"{machine.os} is not supported (needs {allowed}).")
+                reasons.append(f"{normalized_os} is not supported (needs {allowed}).")
 
         if (
             requirement.min_ram_gb is not None
@@ -173,7 +218,7 @@ class RuleEngine:
                 f"CPU has {machine.cpu_cores} cores, needs {requirement.min_cores}."
             )
 
-        if requirement.needs_gpu:
+        if requirement.needs_gpu is True:
             if machine.has_gpu is False:
                 gaps.append("gpu")
                 reasons.append("A dedicated GPU is required.")
@@ -195,12 +240,16 @@ class RuleEngine:
         self,
         track_id: str,
         unmet_gaps: list[str],
+        *,
+        profile_key: str = "default",
     ) -> list[Workaround] | None:
         """Return published workarounds that explicitly cover every unmet gap, or None."""
         published_workarounds = [
             wa
             for wa in self._fact_repository.get_published_workarounds(track_id)
-            if wa.status == FactStatus.PUBLISHED and len(wa.covered_gaps) > 0
+            if wa.status == FactStatus.PUBLISHED
+            and len(wa.covered_gaps) > 0
+            and (not wa.applies_to_profiles or profile_key in wa.applies_to_profiles)
         ]
         # Deterministic ordering by fact_version_id
         published_workarounds.sort(key=lambda w: w.fact_version_id)

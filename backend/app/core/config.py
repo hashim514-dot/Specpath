@@ -35,6 +35,12 @@ class Settings:
     test_database_url: str | None = field(
         default_factory=lambda: os.getenv("SPECPATH_TEST_DATABASE_URL") or None
     )
+    gemini_api_key: str | None = field(
+        default_factory=lambda: (os.getenv("GEMINI_API_KEY") or "").strip() or None
+    )
+    gemini_model: str = field(
+        default_factory=lambda: (os.getenv("GEMINI_MODEL") or "").strip() or "gemini-3.8-flash"
+    )
 
 
 settings = Settings()

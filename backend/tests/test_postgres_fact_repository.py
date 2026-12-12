@@ -268,3 +268,132 @@ def test_rule_engine_with_postgres_repository_lifecycle_and_versioning(db_sessio
     db_session.add(stored)
     db_session.flush()
     assert stored.fact_version_ids == [ver_2.id]
+
+
+def test_multi_profile_publication_versioning_supersession_and_workarounds(db_session) -> None:
+    track = TrackModel(slug="ml-multi", name="Machine Learning", interest="AI/ML", active=True)
+    db_session.add(track)
+    db_session.flush()
+
+    repo = PostgresFactRepository(db_session)
+
+    def _publish_req(
+        *,
+        profile_key: str,
+        profile_name: str,
+        ram: float,
+        needs_gpu: bool,
+        vram: float,
+    ):
+        fact = FactModel(
+            track_id=track.id,
+            key=HARDWARE_REQUIREMENT_KEY,
+            profile_key=profile_key,
+            profile_name=profile_name,
+            value={
+                "min_ram_gb": ram,
+                "min_storage_gb": 30,
+                "min_cores": 4,
+                "needs_gpu": needs_gpu,
+                "min_vram_gb": vram,
+                "allowed_os": ["Windows", "Linux", "macOS"],
+            },
+            status=FactStatus.PROPOSED.value,
+        )
+        db_session.add(fact)
+        db_session.flush()
+        repo.transition_fact_status(fact.id, FactStatus.VALIDATED)
+        repo.transition_fact_status(fact.id, FactStatus.APPROVED)
+        ver = repo.publish_fact(fact.id)
+        return fact, ver
+
+    # 1. Publish two profiles under one track + one workaround fact.
+    basic_v1, basic_ver1 = _publish_req(
+        profile_key="basic-ml", profile_name="Basic ML", ram=8, needs_gpu=False, vram=0
+    )
+    dl_v1, dl_ver1 = _publish_req(
+        profile_key="deep-learning", profile_name="Deep Learning", ram=16, needs_gpu=True, vram=8
+    )
+    wa = FactModel(
+        track_id=track.id,
+        key=WORKAROUND_KEY,
+        value={
+            "description": "Use cloud GPU notebooks.",
+            "covered_gaps": ["ram", "gpu", "vram"],
+            "applies_to_profiles": ["deep-learning"],
+        },
+        status=FactStatus.PROPOSED.value,
+    )
+    db_session.add(wa)
+    db_session.flush()
+    repo.transition_fact_status(wa.id, FactStatus.VALIDATED)
+    repo.transition_fact_status(wa.id, FactStatus.APPROVED)
+    wa_ver = repo.publish_fact(wa.id)
+
+    assert basic_ver1.version_no == 1
+    assert dl_ver1.version_no == 1
+
+    # 2. Update basic-ml -> deep-learning and workaround must NOT be superseded.
+    basic_v2, basic_ver2 = _publish_req(
+        profile_key="basic-ml", profile_name="Basic ML", ram=12, needs_gpu=False, vram=0
+    )
+    assert basic_ver2.version_no == 2
+    assert db_session.get(FactModel, basic_v1.id).status == FactStatus.SUPERSEDED.value
+    assert db_session.get(FactModel, dl_v1.id).status == FactStatus.PUBLISHED.value
+    assert db_session.get(FactModel, wa.id).status == FactStatus.PUBLISHED.value
+
+    # 3. Retrieve multiple published profiles with exact version IDs.
+    reqs = repo.list_published_requirements(str(track.id))
+    assert [r.profile_key for r in reqs] == ["basic-ml", "deep-learning"]
+    by_key = {r.profile_key: r for r in reqs}
+    assert by_key["basic-ml"].profile_name == "Basic ML"
+    assert by_key["basic-ml"].fact_version_id == str(basic_ver2.id)
+    assert by_key["basic-ml"].version_no == 2
+    assert by_key["deep-learning"].profile_name == "Deep Learning"
+    assert by_key["deep-learning"].fact_version_id == str(dl_ver1.id)
+    assert by_key["deep-learning"].version_no == 1
+
+    # 4. Backward-compatible wrapper still returns a valid published requirement.
+    single = repo.get_published_requirement(str(track.id))
+    assert single is not None
+    assert single.profile_key == "basic-ml"
+
+    # 5. Workaround preserves applies_to_profiles and RuleEngine evaluates both independently.
+    was = repo.get_published_workarounds(str(track.id))
+    assert len(was) == 1
+    assert was[0].fact_version_id == str(wa_ver.id)
+    assert was[0].applies_to_profiles == ("deep-learning",)
+
+    batch = RuleEngine(repo).evaluate_all(
+        MachineInventory(ram_gb=12, storage_gb=100, cpu_cores=4, has_gpu=False, os="Linux")
+    )
+    res_by_profile = {r.profile_key: r for r in batch.results}
+    assert res_by_profile["basic-ml"].verdict is Verdict.FEASIBLE
+    assert res_by_profile["deep-learning"].verdict is Verdict.FEASIBLE_WITH_WORKAROUND
+
+
+def test_default_profile_backward_compatibility(db_session) -> None:
+    track = TrackModel(slug="web-default", name="Web Dev", interest="Web", active=True)
+    db_session.add(track)
+    db_session.flush()
+
+    fact = FactModel(
+        track_id=track.id,
+        key=HARDWARE_REQUIREMENT_KEY,
+        value={"min_ram_gb": 4},
+        status=FactStatus.PROPOSED.value,
+    )
+    db_session.add(fact)
+    db_session.flush()
+
+    repo = PostgresFactRepository(db_session)
+    repo.transition_fact_status(fact.id, FactStatus.VALIDATED)
+    repo.transition_fact_status(fact.id, FactStatus.APPROVED)
+    ver = repo.publish_fact(fact.id)
+
+    req = repo.get_published_requirement(str(track.id))
+    assert req is not None
+    assert req.profile_key == "default"
+    assert req.profile_name == "Default"
+    assert req.fact_version_id == str(ver.id)
+    assert req.needs_gpu is None

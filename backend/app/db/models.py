@@ -130,6 +130,9 @@ class MachineModel(Base):
     storage_gb: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     cpu_cores: Mapped[int | None] = mapped_column(Integer, nullable=True)
     has_gpu: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    has_device: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     user_edited: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -188,9 +191,10 @@ class FactModel(Base):
         ),
         Index("ix_facts_track_status", "track_id", "status"),
         Index(
-            "uq_facts_one_published_requirement_per_track",
+            "uq_facts_one_published_requirement_per_track_profile",
             "track_id",
             "key",
+            "profile_key",
             unique=True,
             postgresql_where=text(
                 "status = 'published' AND key = 'hardware_requirement'"
@@ -207,6 +211,12 @@ class FactModel(Base):
         nullable=False,
     )
     key: Mapped[str] = mapped_column(Text, nullable=False)
+    profile_key: Mapped[str] = mapped_column(
+        Text, nullable=False, default="default", server_default=text("'default'")
+    )
+    profile_name: Mapped[str] = mapped_column(
+        Text, nullable=False, default="Default", server_default=text("'Default'")
+    )
     value: Mapped[dict] = mapped_column(JSONB, nullable=False)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
@@ -266,6 +276,12 @@ class FeasibilityResultModel(Base):
             name="ck_feasibility_results_valid_verdict",
         ),
         Index("ix_feasibility_results_machine_track", "machine_id", "track_id"),
+        Index(
+            "ix_feasibility_results_machine_track_profile",
+            "machine_id",
+            "track_id",
+            "profile_key",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -280,6 +296,12 @@ class FeasibilityResultModel(Base):
         PG_UUID(as_uuid=True),
         ForeignKey("tracks.id", ondelete="RESTRICT"),
         nullable=False,
+    )
+    profile_key: Mapped[str] = mapped_column(
+        Text, nullable=False, default="default", server_default=text("'default'")
+    )
+    profile_name: Mapped[str] = mapped_column(
+        Text, nullable=False, default="Default", server_default=text("'Default'")
     )
     verdict: Mapped[str] = mapped_column(Text, nullable=False)
     reasons: Mapped[list[str]] = mapped_column(JSONB, nullable=False)

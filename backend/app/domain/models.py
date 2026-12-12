@@ -26,6 +26,74 @@ class FactStatus(str, Enum):
     SUPERSEDED = "superseded"
 
 
+_LINUX_DISTROS = (
+    "linux",
+    "ubuntu",
+    "debian",
+    "fedora",
+    "arch",
+    "arch linux",
+    "linux mint",
+    "mint",
+    "pop!_os",
+    "pop os",
+    "manjaro",
+    "centos",
+    "rhel",
+    "red hat",
+    "opensuse",
+    "suse",
+    "kali",
+    "alpine",
+    "zorin",
+    "elementary os",
+    "mx linux",
+    "endeavouros",
+    "nixos",
+    "gentoo",
+)
+
+
+def normalize_os(raw_os: str | None) -> str | None:
+    """Normalize common OS names to canonical values ('Windows', 'Linux', 'macOS') or None if unknown."""
+    if raw_os is None:
+        return None
+    cleaned = " ".join(raw_os.strip().split()).lower()
+    if not cleaned:
+        return None
+
+    if (
+        cleaned == "windows"
+        or cleaned.startswith("windows ")
+        or cleaned.startswith("microsoft windows")
+        or cleaned in {"win", "win10", "win11", "win 10", "win 11", "win32", "win64"}
+    ):
+        return "Windows"
+
+    if (
+        cleaned == "macos"
+        or cleaned.startswith("macos ")
+        or cleaned == "mac os"
+        or cleaned.startswith("mac os ")
+        or cleaned == "os x"
+        or cleaned.startswith("os x ")
+        or cleaned == "osx"
+        or cleaned.startswith("osx ")
+        or cleaned == "darwin"
+    ):
+        return "macOS"
+
+    for distro in _LINUX_DISTROS:
+        if (
+            cleaned == distro
+            or cleaned.startswith(f"{distro} ")
+            or cleaned.startswith(f"{distro}/")
+        ):
+            return "Linux"
+
+    return None
+
+
 def _is_valid_number(value: object) -> bool:
     if isinstance(value, bool):
         return False
@@ -89,10 +157,10 @@ class MachineInventory:
                 errors["cpu_cores"] = "CPU cores count is required to evaluate this track."
 
         if requirement.allowed_os:
-            if self.os is None or not self.os.strip():
-                errors["os"] = "Operating system is required to evaluate this track."
+            if normalize_os(self.os) is None:
+                errors["os"] = "Operating system (Windows, Linux, or macOS) is required to evaluate this track."
 
-        if requirement.needs_gpu:
+        if requirement.needs_gpu is True:
             if self.has_gpu is None:
                 errors["has_gpu"] = "Dedicated GPU availability is required to evaluate this track."
             elif (
@@ -119,7 +187,7 @@ class Track:
 
 @dataclass(frozen=True)
 class HardwareRequirement:
-    """Structured hardware requirement fact for a track."""
+    """Structured hardware requirement fact for a track profile."""
 
     fact_id: str
     fact_version_id: str
@@ -129,10 +197,12 @@ class HardwareRequirement:
     min_ram_gb: float | None = None
     min_storage_gb: float | None = None
     min_cores: int | None = None
-    needs_gpu: bool = False
+    needs_gpu: bool | None = False
     min_vram_gb: float | None = None
     allowed_os: tuple[str, ...] = ()
     source_url: str | None = None
+    profile_key: str = "default"
+    profile_name: str = "Default"
 
 
 @dataclass(frozen=True)
@@ -151,6 +221,7 @@ class Workaround:
     description: str
     covered_gaps: tuple[str, ...] = ()
     source_url: str | None = None
+    applies_to_profiles: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +236,8 @@ class AssessmentResult:
     workarounds: tuple[str, ...]
     alternatives: tuple[str, ...]
     fact_version_ids: tuple[str, ...]
+    profile_key: str = "default"
+    profile_name: str = "Default"
 
     @property
     def workaround(self) -> str | None:
@@ -182,8 +255,21 @@ class UnsupportedTrack:
 
 
 @dataclass(frozen=True)
+class IncompleteTrack:
+    """Represents a track profile skipped because required learner hardware fields are missing."""
+
+    track_id: str
+    track_name: str
+    missing_fields: tuple[str, ...]
+    reason: str
+    profile_key: str = "default"
+    profile_name: str = "Default"
+
+
+@dataclass(frozen=True)
 class EvaluationBatch:
     """Combined output of evaluating all active tracks without fabricating verdicts."""
 
     results: tuple[AssessmentResult, ...]
     unsupported_tracks: tuple[UnsupportedTrack, ...]
+    incomplete_tracks: tuple[IncompleteTrack, ...] = ()

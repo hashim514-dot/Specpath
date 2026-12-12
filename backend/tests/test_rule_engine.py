@@ -493,3 +493,180 @@ def test_seed_fact_repository_keeps_provisional_facts_unpublished_and_gaps_empty
     batch = engine.evaluate_all(machine)
     assert batch.results == ()
     assert len(batch.unsupported_tracks) == 6
+
+
+class _MultiProfileRepo(FactRepository):
+    def __init__(
+        self,
+        tracks: list[Track],
+        requirements: dict[str, list[HardwareRequirement]],
+        workarounds: dict[str, list[Workaround]],
+    ) -> None:
+        self._tracks = tracks
+        self._requirements = requirements
+        self._workarounds = workarounds
+
+    def list_active_tracks(self) -> list[Track]:
+        return self._tracks
+
+    def get_published_requirement(self, track_id: str) -> HardwareRequirement | None:
+        reqs = self._requirements.get(track_id, [])
+        return reqs[0] if reqs else None
+
+    def list_published_requirements(self, track_id: str) -> list[HardwareRequirement]:
+        return list(self._requirements.get(track_id, []))
+
+    def get_published_workarounds(self, track_id: str) -> list[Workaround]:
+        return list(self._workarounds.get(track_id, []))
+
+
+def test_evaluate_all_multiple_profiles_independent_verdicts_and_scoped_workarounds() -> None:
+    ml = Track(id="ml", name="Machine Learning", interest="AI/ML", alternatives=("Data Analysis",))
+    basic_req = HardwareRequirement(
+        fact_id="f-ml-basic",
+        fact_version_id="fv-ml-basic",
+        version_no=1,
+        track_id="ml",
+        status=FactStatus.PUBLISHED,
+        min_ram_gb=8,
+        min_storage_gb=20,
+        min_cores=2,
+        needs_gpu=False,
+        min_vram_gb=0,
+        allowed_os=("Windows", "Linux", "macOS"),
+        profile_key="basic-ml",
+        profile_name="Basic ML",
+    )
+    dl_req = HardwareRequirement(
+        fact_id="f-ml-dl",
+        fact_version_id="fv-ml-dl",
+        version_no=1,
+        track_id="ml",
+        status=FactStatus.PUBLISHED,
+        min_ram_gb=16,
+        min_storage_gb=50,
+        min_cores=4,
+        needs_gpu=True,
+        min_vram_gb=8,
+        allowed_os=("Windows", "Linux", "macOS"),
+        profile_key="deep-learning",
+        profile_name="Deep Learning",
+    )
+    dl_only_wa = Workaround(
+        fact_id="f-wa-dl",
+        fact_version_id="fv-wa-dl",
+        version_no=1,
+        track_id="ml",
+        status=FactStatus.PUBLISHED,
+        description="Use cloud GPU notebooks for Deep Learning.",
+        covered_gaps=("ram", "gpu", "vram"),
+        applies_to_profiles=("deep-learning",),
+    )
+
+    repo = _MultiProfileRepo(
+        tracks=[ml],
+        requirements={"ml": [basic_req, dl_req]},
+        workarounds={"ml": [dl_only_wa]},
+    )
+    engine = RuleEngine(repo)
+
+    # Machine meets Basic ML (8 GB RAM, no GPU) -> Basic ML is Feasible, Deep Learning is Feasible with workaround.
+    batch = engine.evaluate_all(
+        MachineInventory(
+            ram_gb=8,
+            storage_gb=60,
+            cpu_cores=4,
+            has_gpu=False,
+            os="Windows",
+        )
+    )
+    assert len(batch.results) == 2
+    by_profile = {r.profile_key: r for r in batch.results}
+    assert by_profile["basic-ml"].verdict is Verdict.FEASIBLE
+    assert by_profile["basic-ml"].profile_name == "Basic ML"
+    assert by_profile["basic-ml"].fact_version_ids == ("fv-ml-basic",)
+
+    assert by_profile["deep-learning"].verdict is Verdict.FEASIBLE_WITH_WORKAROUND
+    assert by_profile["deep-learning"].profile_name == "Deep Learning"
+    assert by_profile["deep-learning"].workarounds == ("Use cloud GPU notebooks for Deep Learning.",)
+    assert by_profile["deep-learning"].fact_version_ids == ("fv-ml-dl", "fv-wa-dl")
+
+    # If a workaround is scoped to ("other-profile",), Deep Learning does NOT receive it -> Not feasible locally.
+    other_wa = Workaround(
+        fact_id="f-wa-other",
+        fact_version_id="fv-wa-other",
+        version_no=1,
+        track_id="ml",
+        status=FactStatus.PUBLISHED,
+        description="Only for basic-ml.",
+        covered_gaps=("ram", "gpu", "vram"),
+        applies_to_profiles=("basic-ml",),
+    )
+    engine_scoped = RuleEngine(
+        _MultiProfileRepo(
+            tracks=[ml],
+            requirements={"ml": [basic_req, dl_req]},
+            workarounds={"ml": [other_wa]},
+        )
+    )
+    batch_scoped = engine_scoped.evaluate_all(
+        MachineInventory(ram_gb=8, storage_gb=60, cpu_cores=4, has_gpu=False, os="Windows")
+    )
+    scoped_by_profile = {r.profile_key: r for r in batch_scoped.results}
+    assert scoped_by_profile["basic-ml"].verdict is Verdict.FEASIBLE
+    assert scoped_by_profile["deep-learning"].verdict is Verdict.NOT_FEASIBLE_LOCALLY
+
+
+def test_undocumented_requirement_fields_remain_unknown_and_do_not_fail() -> None:
+    web = Track(id="web", name="Web Development", interest="Web")
+    # CPU cores, GPU, VRAM, and OS are undocumented (None / ()).
+    partial_req = HardwareRequirement(
+        fact_id="f-web",
+        fact_version_id="fv-web",
+        version_no=1,
+        track_id="web",
+        status=FactStatus.PUBLISHED,
+        min_ram_gb=4,
+        min_storage_gb=None,
+        min_cores=None,
+        needs_gpu=None,
+        min_vram_gb=None,
+        allowed_os=(),
+        profile_key="basic-web",
+        profile_name="Basic Web",
+    )
+    engine = RuleEngine(
+        _MultiProfileRepo(tracks=[web], requirements={"web": [partial_req]}, workarounds={})
+    )
+    # Machine only provides RAM; undocumented fields are NOT required or treated as failures.
+    batch = engine.evaluate_all(MachineInventory(ram_gb=8))
+    assert len(batch.results) == 1
+    assert batch.results[0].verdict is Verdict.FEASIBLE
+    assert batch.results[0].profile_key == "basic-web"
+
+
+def test_backward_compatibility_with_single_requirement_repository() -> None:
+    class _LegacyRepo(FactRepository):
+        def list_active_tracks(self) -> list[Track]:
+            return [Track(id="web", name="Web Development", interest="Web")]
+
+        def get_published_requirement(self, track_id: str) -> HardwareRequirement | None:
+            if track_id == "web":
+                return HardwareRequirement(
+                    fact_id="f1",
+                    fact_version_id="fv1",
+                    version_no=1,
+                    track_id="web",
+                    status=FactStatus.PUBLISHED,
+                    min_ram_gb=4,
+                )
+            return None
+
+        def get_published_workarounds(self, track_id: str) -> list[Workaround]:
+            return []
+
+    batch = RuleEngine(_LegacyRepo()).evaluate_all(MachineInventory(ram_gb=8))
+    assert len(batch.results) == 1
+    assert batch.results[0].profile_key == "default"
+    assert batch.results[0].profile_name == "Default"
+    assert batch.results[0].verdict is Verdict.FEASIBLE
