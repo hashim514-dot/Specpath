@@ -1,60 +1,42 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-# Dependencies
-node_modules/
-bower_components/
-jspm_packages/
-
-# Build outputs
-dist/
-dist-ssr/
-.output/
-.vinxi/
-.tanstack/
-.nitro/
-.wrangler/
-.vite/
-build/
-
 # Environment variables and secrets
 .env
 .env.*
 !.env.example
-.dev.vars
+
+# Node.js dependencies
+node_modules/
+
+# Next.js
+.next/
+out/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
 
 # Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
 coverage/
-.nyc_output/
-*.lcov
 
-# Cache
-.cache/
-.parcel-cache/
-.eslintcache
-.stylelintcache
-.turbo/
-.nx/cache/
-
-# TypeScript
+# Build outputs
+build/
+dist/
 *.tsbuildinfo
 
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+# Logs
+*.log
+npm-debug.log*
+
+# Local database backups
+*.backup
+
+# Editor and OS files
+.vscode/
 .idea/
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-# Operating system files
 Thumbs.db
 Desktop.ini
